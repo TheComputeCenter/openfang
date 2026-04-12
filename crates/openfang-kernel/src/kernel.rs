@@ -6251,6 +6251,73 @@ impl KernelHandle for OpenFangKernel {
         Ok(())
     }
 
+    async fn workflow_create(&self, spec: serde_json::Value) -> Result<String, String> {
+        let workflow = crate::workflow::workflow_from_json(&spec)?;
+        let id = self.workflows.register(workflow.clone()).await;
+
+        // Persist to disk so it survives daemon restarts (mirrors routes.rs).
+        let wf_dir = self
+            .config
+            .workflows_dir
+            .clone()
+            .unwrap_or_else(|| self.config.home_dir.join("workflows"));
+        if let Err(e) = std::fs::create_dir_all(&wf_dir) {
+            tracing::warn!("Failed to create workflows dir: {e}");
+        } else {
+            let wf_path = wf_dir.join(format!("{id}.json"));
+            match serde_json::to_string_pretty(&workflow) {
+                Ok(json) => {
+                    if let Err(e) = std::fs::write(&wf_path, json) {
+                        tracing::warn!("Failed to persist workflow {id}: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("Failed to serialize workflow {id}: {e}"),
+            }
+        }
+
+        Ok(id.to_string())
+    }
+
+    async fn workflow_list(&self) -> Result<Vec<serde_json::Value>, String> {
+        let workflows = self.workflows.list_workflows().await;
+        Ok(workflows
+            .iter()
+            .map(|w| {
+                serde_json::json!({
+                    "id": w.id.to_string(),
+                    "name": w.name,
+                    "description": w.description,
+                    "steps": w.steps.len(),
+                    "created_at": w.created_at.to_rfc3339(),
+                })
+            })
+            .collect())
+    }
+
+    async fn workflow_delete(&self, id: &str) -> Result<(), String> {
+        let wf_id = crate::workflow::WorkflowId(
+            uuid::Uuid::parse_str(id).map_err(|e| format!("Invalid workflow ID: {e}"))?,
+        );
+        if !self.workflows.remove_workflow(wf_id).await {
+            return Err(format!("Workflow '{id}' not found"));
+        }
+
+        // Remove persisted file if present.
+        let wf_dir = self
+            .config
+            .workflows_dir
+            .clone()
+            .unwrap_or_else(|| self.config.home_dir.join("workflows"));
+        let wf_path = wf_dir.join(format!("{id}.json"));
+        if wf_path.exists() {
+            if let Err(e) = std::fs::remove_file(&wf_path) {
+                tracing::warn!("Failed to remove persisted workflow {id}: {e}");
+            }
+        }
+
+        Ok(())
+    }
+
     async fn hand_list(&self) -> Result<Vec<serde_json::Value>, String> {
         let defs = self.hand_registry.list_definitions();
         let instances = self.hand_registry.list_instances();

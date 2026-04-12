@@ -352,6 +352,11 @@ pub async fn execute_tool(
         "cron_list" => tool_cron_list(kernel, caller_agent_id).await,
         "cron_cancel" => tool_cron_cancel(input, kernel).await,
 
+        // Workflow builder tools
+        "workflow_create" => tool_workflow_create(input, kernel).await,
+        "workflow_list" => tool_workflow_list(kernel).await,
+        "workflow_delete" => tool_workflow_delete(input, kernel).await,
+
         // Channel send tool (proactive outbound messaging)
         "channel_send" => tool_channel_send(input, kernel, workspace_root).await,
 
@@ -1066,6 +1071,60 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "job_id": { "type": "string", "description": "The UUID of the cron job to cancel" }
                 },
                 "required": ["job_id"]
+            }),
+        },
+        // --- Workflow builder tools (agent-authored multi-step pipelines) ---
+        ToolDefinition {
+            name: "workflow_create".to_string(),
+            description: "Register a new multi-step workflow that chains agents together. Each step routes a prompt to an agent and can pass its output to the next step. Returns the new workflow ID. Steps support sequential, fan_out/collect, conditional, and loop modes. Use '{{input}}' in prompt templates to reference the previous step's output.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Human-readable workflow name" },
+                    "description": { "type": "string", "description": "What this workflow does" },
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered list of workflow steps. Each step must target an agent by 'agent_id' or 'agent_name'.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "description": "Step name for logging" },
+                                "agent_id": { "type": "string", "description": "UUID of the agent to run this step" },
+                                "agent_name": { "type": "string", "description": "Name of the agent (alternative to agent_id)" },
+                                "prompt": { "type": "string", "description": "Prompt template. Use '{{input}}' for previous step output, '{{var_name}}' for stored variables." },
+                                "mode": { "type": "string", "enum": ["sequential", "fan_out", "collect", "conditional", "loop"], "description": "Execution mode (default: sequential)" },
+                                "condition": { "type": "string", "description": "Substring required in previous output for 'conditional' mode" },
+                                "max_iterations": { "type": "integer", "description": "Max iterations for 'loop' mode" },
+                                "until": { "type": "string", "description": "Substring that stops 'loop' mode when found in output" },
+                                "timeout_secs": { "type": "integer", "description": "Per-step timeout in seconds (default: 120)" },
+                                "error_mode": { "type": "string", "enum": ["fail", "skip", "retry"], "description": "What to do on step error (default: fail)" },
+                                "max_retries": { "type": "integer", "description": "Max retries for 'retry' error_mode" },
+                                "output_var": { "type": "string", "description": "Optional variable name to store this step's output under" }
+                            },
+                            "required": ["name", "prompt"]
+                        }
+                    }
+                },
+                "required": ["name", "steps"]
+            }),
+        },
+        ToolDefinition {
+            name: "workflow_list".to_string(),
+            description: "List all registered workflows with their IDs, names, descriptions, and step counts.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolDefinition {
+            name: "workflow_delete".to_string(),
+            description: "Delete a workflow definition by ID. Does not affect in-flight runs.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "workflow_id": { "type": "string", "description": "The UUID of the workflow to delete" }
+                },
+                "required": ["workflow_id"]
             }),
         },
         // --- Channel send tool (proactive outbound messaging) ---
@@ -2219,6 +2278,44 @@ async fn tool_cron_cancel(
         .ok_or("Missing 'job_id' parameter")?;
     kh.cron_cancel(job_id).await?;
     Ok(format!("Cron job '{job_id}' cancelled."))
+}
+
+// ---------------------------------------------------------------------------
+// Workflow builder tools (delegated to kernel via KernelHandle trait)
+// ---------------------------------------------------------------------------
+
+async fn tool_workflow_create(
+    input: &serde_json::Value,
+    kernel: Option<&Arc<dyn KernelHandle>>,
+) -> Result<String, String> {
+    let kh = require_kernel(kernel)?;
+    let id = kh.workflow_create(input.clone()).await?;
+    Ok(serde_json::json!({
+        "workflow_id": id,
+        "status": "created"
+    })
+    .to_string())
+}
+
+async fn tool_workflow_list(
+    kernel: Option<&Arc<dyn KernelHandle>>,
+) -> Result<String, String> {
+    let kh = require_kernel(kernel)?;
+    let workflows = kh.workflow_list().await?;
+    serde_json::to_string_pretty(&workflows)
+        .map_err(|e| format!("Failed to serialize workflows: {e}"))
+}
+
+async fn tool_workflow_delete(
+    input: &serde_json::Value,
+    kernel: Option<&Arc<dyn KernelHandle>>,
+) -> Result<String, String> {
+    let kh = require_kernel(kernel)?;
+    let workflow_id = input["workflow_id"]
+        .as_str()
+        .ok_or("Missing 'workflow_id' parameter")?;
+    kh.workflow_delete(workflow_id).await?;
+    Ok(format!("Workflow '{workflow_id}' deleted."))
 }
 
 // ---------------------------------------------------------------------------

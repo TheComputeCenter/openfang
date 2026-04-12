@@ -197,6 +197,79 @@ pub struct StepResult {
     pub duration_ms: u64,
 }
 
+/// Parse a JSON spec into a `Workflow`.
+///
+/// Accepts the same shape as `POST /api/workflows`. Used by both the
+/// HTTP route and the `workflow_create` agent tool so there is a single
+/// source of truth for the schema.
+pub fn workflow_from_json(req: &serde_json::Value) -> Result<Workflow, String> {
+    let name = req["name"].as_str().unwrap_or("unnamed").to_string();
+    let description = req["description"].as_str().unwrap_or("").to_string();
+
+    let steps_json = req["steps"]
+        .as_array()
+        .ok_or_else(|| "Missing 'steps' array".to_string())?;
+
+    let mut steps = Vec::new();
+    for s in steps_json {
+        let step_name = s["name"].as_str().unwrap_or("step").to_string();
+        let agent = if let Some(id) = s["agent_id"].as_str() {
+            StepAgent::ById { id: id.to_string() }
+        } else if let Some(agent_name) = s["agent_name"].as_str() {
+            StepAgent::ByName {
+                name: agent_name.to_string(),
+            }
+        } else {
+            return Err(format!(
+                "Step '{step_name}' needs 'agent_id' or 'agent_name'"
+            ));
+        };
+
+        let mode = match s["mode"].as_str().unwrap_or("sequential") {
+            "fan_out" => StepMode::FanOut,
+            "collect" => StepMode::Collect,
+            "conditional" => StepMode::Conditional {
+                condition: s["condition"].as_str().unwrap_or("").to_string(),
+            },
+            "loop" => StepMode::Loop {
+                max_iterations: s["max_iterations"].as_u64().unwrap_or(5) as u32,
+                until: s["until"].as_str().unwrap_or("").to_string(),
+            },
+            _ => StepMode::Sequential,
+        };
+
+        let error_mode = match s["error_mode"].as_str().unwrap_or("fail") {
+            "skip" => ErrorMode::Skip,
+            "retry" => ErrorMode::Retry {
+                max_retries: s["max_retries"].as_u64().unwrap_or(3) as u32,
+            },
+            _ => ErrorMode::Fail,
+        };
+
+        steps.push(WorkflowStep {
+            name: step_name,
+            agent,
+            prompt_template: s["prompt"].as_str().unwrap_or("{{input}}").to_string(),
+            mode,
+            timeout_secs: s["timeout_secs"].as_u64().unwrap_or(120),
+            error_mode,
+            output_var: s["output_var"].as_str().map(String::from),
+        });
+    }
+
+    if steps.is_empty() {
+        return Err("Workflow must have at least one step".to_string());
+    }
+
+    Ok(Workflow {
+        id: WorkflowId::new(),
+        name,
+        description,
+        steps,
+        created_at: Utc::now(),
+    })
+}
+
 /// The workflow engine — manages definitions and executes pipeline runs.
 pub struct WorkflowEngine {
     /// Registered workflow definitions.

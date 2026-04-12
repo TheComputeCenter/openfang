@@ -117,6 +117,24 @@ pub trait KernelHandle: Send + Sync {
         Err("Cron scheduler not available".to_string())
     }
 
+    /// Register a new workflow definition from a JSON spec.
+    /// Returns the new workflow ID on success.
+    async fn workflow_create(&self, spec: serde_json::Value) -> Result<String, String> {
+        let _ = spec;
+        Err("Workflow engine not available".to_string())
+    }
+
+    /// List all registered workflows.
+    async fn workflow_list(&self) -> Result<Vec<serde_json::Value>, String> {
+        Err("Workflow engine not available".to_string())
+    }
+
+    /// Delete a workflow by ID.
+    async fn workflow_delete(&self, id: &str) -> Result<(), String> {
+        let _ = id;
+        Err("Workflow engine not available".to_string())
+    }
+
     /// Check if a tool requires approval based on current policy.
     fn requires_approval(&self, tool_name: &str) -> bool {
         let _ = tool_name;
