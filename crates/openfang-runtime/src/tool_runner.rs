@@ -356,6 +356,8 @@ pub async fn execute_tool(
         "workflow_create" => tool_workflow_create(input, kernel).await,
         "workflow_list" => tool_workflow_list(kernel).await,
         "workflow_delete" => tool_workflow_delete(input, kernel).await,
+        "workflow_run" => tool_workflow_run(input, kernel).await,
+        "workflow_status" => tool_workflow_status(input, kernel).await,
 
         // Channel send tool (proactive outbound messaging)
         "channel_send" => tool_channel_send(input, kernel, workspace_root).await,
@@ -1125,6 +1127,29 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                     "workflow_id": { "type": "string", "description": "The UUID of the workflow to delete" }
                 },
                 "required": ["workflow_id"]
+            }),
+        },
+        ToolDefinition {
+            name: "workflow_run".to_string(),
+            description: "Run a workflow immediately in the background. Accepts the workflow ID (UUID) or name, and an input string that is passed to the first step. Returns a run_id you can poll with workflow_status.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "workflow_id": { "type": "string", "description": "UUID or name of the workflow to run" },
+                    "input": { "type": "string", "description": "Input text passed to the first step via {{input}}" }
+                },
+                "required": ["workflow_id", "input"]
+            }),
+        },
+        ToolDefinition {
+            name: "workflow_status".to_string(),
+            description: "Check the status of a workflow run. Returns state (pending/running/completed/failed), steps completed, output, and error info.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "run_id": { "type": "string", "description": "The run ID returned by workflow_run" }
+                },
+                "required": ["run_id"]
             }),
         },
         // --- Channel send tool (proactive outbound messaging) ---
@@ -2316,6 +2341,36 @@ async fn tool_workflow_delete(
         .ok_or("Missing 'workflow_id' parameter")?;
     kh.workflow_delete(workflow_id).await?;
     Ok(format!("Workflow '{workflow_id}' deleted."))
+}
+
+async fn tool_workflow_run(
+    input: &serde_json::Value,
+    kernel: Option<&Arc<dyn KernelHandle>>,
+) -> Result<String, String> {
+    let kh = require_kernel(kernel)?;
+    let workflow_id = input["workflow_id"]
+        .as_str()
+        .ok_or("Missing 'workflow_id' parameter")?;
+    let wf_input = input["input"].as_str().unwrap_or("");
+    let run_id = kh.workflow_run(workflow_id, wf_input).await?;
+    Ok(serde_json::json!({
+        "run_id": run_id,
+        "status": "started",
+        "hint": "Use workflow_status with this run_id to check progress"
+    })
+    .to_string())
+}
+
+async fn tool_workflow_status(
+    input: &serde_json::Value,
+    kernel: Option<&Arc<dyn KernelHandle>>,
+) -> Result<String, String> {
+    let kh = require_kernel(kernel)?;
+    let run_id = input["run_id"]
+        .as_str()
+        .ok_or("Missing 'run_id' parameter")?;
+    let status = kh.workflow_status(run_id).await?;
+    serde_json::to_string_pretty(&status).map_err(|e| format!("Serialization error: {e}"))
 }
 
 // ---------------------------------------------------------------------------

@@ -858,12 +858,15 @@ async fn dispatch_message(
         }
     }
 
-    // Route to agent (standard path)
-    let agent_id = router.resolve(
-        &message.channel,
-        &message.sender.platform_id,
-        message.sender.openfang_user.as_deref(),
-    );
+    // Route to agent. If the adapter pinned the message to a specific agent
+    // (multi-bot setups where each bot has its own agent), honor that first.
+    let agent_id = message.target_agent.or_else(|| {
+        router.resolve(
+            &message.channel,
+            &message.sender.platform_id,
+            message.sender.openfang_user.as_deref(),
+        )
+    });
 
     let agent_id = match agent_id {
         Some(id) => id,

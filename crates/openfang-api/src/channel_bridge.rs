@@ -1021,6 +1021,50 @@ fn parse_trigger_pattern(s: &str) -> Option<openfang_kernel::triggers::TriggerPa
 /// Resolve a token: if the value looks like an actual secret (contains `:`,
 /// starts with `xoxb-`, `xapp-`, `sk-`, etc.), use it directly.
 /// Otherwise treat it as an env var name and look it up.
+/// Resolve a Discord config's `default_agent` name to an `AgentId`.
+/// Used for multi-bot setups where each Discord adapter pins its own agent.
+async fn resolve_discord_agent(
+    handle: &KernelBridgeAdapter,
+    dc_config: &openfang_types::config::DiscordConfig,
+) -> Option<AgentId> {
+    let name = dc_config.default_agent.as_ref()?;
+    match handle.find_agent_by_name(name).await {
+        Ok(Some(id)) => Some(id),
+        _ => match handle.spawn_agent_by_name(name).await {
+            Ok(id) => Some(id),
+            Err(e) => {
+                warn!(
+                    "Discord bot '{}': could not find or spawn agent '{name}': {e}",
+                    dc_config.name.as_deref().unwrap_or("discord")
+                );
+                None
+            }
+        },
+    }
+}
+
+/// Resolve a Slack config's `default_agent` name to an `AgentId`.
+/// Used for multi-bot setups where each Slack adapter pins its own agent.
+async fn resolve_slack_agent(
+    handle: &KernelBridgeAdapter,
+    sl_config: &openfang_types::config::SlackConfig,
+) -> Option<AgentId> {
+    let name = sl_config.default_agent.as_ref()?;
+    match handle.find_agent_by_name(name).await {
+        Ok(Some(id)) => Some(id),
+        _ => match handle.spawn_agent_by_name(name).await {
+            Ok(id) => Some(id),
+            Err(e) => {
+                warn!(
+                    "Slack bot '{}': could not find or spawn agent '{name}': {e}",
+                    sl_config.name.as_deref().unwrap_or("slack")
+                );
+                None
+            }
+        },
+    }
+}
+
 fn read_token(env_var_or_token: &str, adapter_name: &str) -> Option<String> {
     // Heuristic: actual tokens contain `:` (Telegram, Discord) or start with
     // known prefixes. Env var names are uppercase ASCII identifiers.
@@ -1144,10 +1188,17 @@ pub async fn start_channel_bridge_with_config(
         }
     }
 
-    // Discord
+    // Discord — primary single-bot config
     if let Some(ref dc_config) = config.discord {
         if let Some(token) = read_token(&dc_config.bot_token_env, "Discord") {
-            let adapter = Arc::new(DiscordAdapter::new(
+            let default_agent_id = resolve_discord_agent(&handle, dc_config).await;
+            let adapter_name = dc_config
+                .name
+                .clone()
+                .unwrap_or_else(|| "discord".to_string());
+            let adapter = Arc::new(DiscordAdapter::with_name_and_agent(
+                adapter_name,
+                default_agent_id,
                 token,
                 dc_config.allowed_guilds.clone(),
                 dc_config.allowed_users.clone(),
@@ -1158,11 +1209,67 @@ pub async fn start_channel_bridge_with_config(
         }
     }
 
-    // Slack
+    // Discord — additional per-agent bots (multi-bot setup)
+    for (idx, dc_config) in config.discord_bots.iter().enumerate() {
+        let label = dc_config
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("discord-{idx}"));
+        if let Some(token) = read_token(&dc_config.bot_token_env, &label) {
+            let default_agent_id = resolve_discord_agent(&handle, dc_config).await;
+            let adapter = Arc::new(DiscordAdapter::with_name_and_agent(
+                label,
+                default_agent_id,
+                token,
+                dc_config.allowed_guilds.clone(),
+                dc_config.allowed_users.clone(),
+                dc_config.ignore_bots,
+                dc_config.intents,
+            ));
+            adapters.push((adapter, dc_config.default_agent.clone()));
+        }
+    }
+
+    // Slack — primary single-bot config
     if let Some(ref sl_config) = config.slack {
         if let Some(app_token) = read_token(&sl_config.app_token_env, "Slack (app)") {
             if let Some(bot_token) = read_token(&sl_config.bot_token_env, "Slack (bot)") {
-                let adapter = Arc::new(SlackAdapter::new(
+                let default_agent_id = resolve_slack_agent(&handle, sl_config).await;
+                let adapter_name = sl_config
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "slack".to_string());
+                let adapter = Arc::new(SlackAdapter::with_name_and_agent(
+                    adapter_name,
+                    default_agent_id,
+                    app_token,
+                    bot_token,
+                    sl_config.allowed_channels.clone(),
+                    sl_config.auto_thread_reply,
+                    sl_config.thread_ttl_hours,
+                    sl_config.unfurl_links,
+                ));
+                adapters.push((adapter, sl_config.default_agent.clone()));
+            }
+        }
+    }
+
+    // Slack — additional per-agent bots (multi-bot setup)
+    for (idx, sl_config) in config.slack_bots.iter().enumerate() {
+        let label = sl_config
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("slack-{idx}"));
+        if let Some(app_token) =
+            read_token(&sl_config.app_token_env, &format!("{label} (app)"))
+        {
+            if let Some(bot_token) =
+                read_token(&sl_config.bot_token_env, &format!("{label} (bot)"))
+            {
+                let default_agent_id = resolve_slack_agent(&handle, sl_config).await;
+                let adapter = Arc::new(SlackAdapter::with_name_and_agent(
+                    label,
+                    default_agent_id,
                     app_token,
                     bot_token,
                     sl_config.allowed_channels.clone(),

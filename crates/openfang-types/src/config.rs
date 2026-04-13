@@ -1640,8 +1640,20 @@ pub struct ChannelsConfig {
     pub telegram: Option<TelegramConfig>,
     /// Discord bot configuration (None = disabled).
     pub discord: Option<DiscordConfig>,
+    /// Additional Discord bots for per-agent multi-bot setups.
+    /// Each entry is a separate Discord app with its own bot token and
+    /// `default_agent`. Use TOML array-of-tables syntax:
+    /// `[[channels.discord_bots]]` blocks.
+    #[serde(default)]
+    pub discord_bots: Vec<DiscordConfig>,
     /// Slack bot configuration (None = disabled).
     pub slack: Option<SlackConfig>,
+    /// Additional Slack bots for per-agent multi-bot setups.
+    /// Each entry is a separate Slack app with its own tokens and
+    /// `default_agent`. Use TOML array-of-tables syntax:
+    /// `[[channels.slack_bots]]` blocks.
+    #[serde(default)]
+    pub slack_bots: Vec<SlackConfig>,
     /// WhatsApp Cloud API configuration (None = disabled).
     pub whatsapp: Option<WhatsAppConfig>,
     /// Signal (via signal-cli) configuration (None = disabled).
@@ -1772,6 +1784,13 @@ impl Default for TelegramConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscordConfig {
+    /// Unique name for this Discord bot instance. Used as the adapter
+    /// identifier in `kernel.channel_adapters` and for logging. Defaults to
+    /// `"discord"` for the single-bot case. For multi-bot setups, each
+    /// `[[channels.discord_bots]]` entry should have a distinct name
+    /// like `"discord-researcher"` or `"discord-writer"`.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Env var name holding the bot token (NOT the token itself).
     pub bot_token_env: String,
     /// Guild (server) IDs allowed to interact (empty = allow all).
@@ -1800,6 +1819,7 @@ pub struct DiscordConfig {
 impl Default for DiscordConfig {
     fn default() -> Self {
         Self {
+            name: None,
             bot_token_env: "DISCORD_BOT_TOKEN".to_string(),
             allowed_guilds: vec![],
             allowed_users: vec![],
@@ -1816,6 +1836,12 @@ impl Default for DiscordConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SlackConfig {
+    /// Unique name for this Slack bot instance. Used as the adapter
+    /// identifier and for logging. Defaults to `"slack"` for the single-bot
+    /// case. For multi-bot setups, each `[[channels.slack_bots]]` entry
+    /// should have a distinct name like `"slack-researcher"`.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Env var name holding the app-level token (xapp-) for Socket Mode.
     pub app_token_env: String,
     /// Env var name holding the bot token (xoxb-) for REST API.
@@ -1842,6 +1868,7 @@ pub struct SlackConfig {
 impl Default for SlackConfig {
     fn default() -> Self {
         Self {
+            name: None,
             app_token_env: "SLACK_APP_TOKEN".to_string(),
             bot_token_env: "SLACK_BOT_TOKEN".to_string(),
             allowed_channels: vec![],
@@ -3187,6 +3214,18 @@ impl KernelConfig {
                 ));
             }
         }
+        for dc in &self.channels.discord_bots {
+            if std::env::var(&dc.bot_token_env)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                warnings.push(format!(
+                    "Discord bot '{}' configured but {} is not set",
+                    dc.name.as_deref().unwrap_or("unnamed"),
+                    dc.bot_token_env
+                ));
+            }
+        }
         if let Some(ref sl) = self.channels.slack {
             if std::env::var(&sl.app_token_env)
                 .unwrap_or_default()
@@ -3203,6 +3242,27 @@ impl KernelConfig {
             {
                 warnings.push(format!(
                     "Slack configured but {} is not set",
+                    sl.bot_token_env
+                ));
+            }
+        }
+        for sl in &self.channels.slack_bots {
+            let label = sl.name.as_deref().unwrap_or("unnamed");
+            if std::env::var(&sl.app_token_env)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                warnings.push(format!(
+                    "Slack bot '{label}' configured but {} is not set",
+                    sl.app_token_env
+                ));
+            }
+            if std::env::var(&sl.bot_token_env)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                warnings.push(format!(
+                    "Slack bot '{label}' configured but {} is not set",
                     sl.bot_token_env
                 ));
             }

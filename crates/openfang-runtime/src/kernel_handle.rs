@@ -135,6 +135,18 @@ pub trait KernelHandle: Send + Sync {
         Err("Workflow engine not available".to_string())
     }
 
+    /// Run a workflow asynchronously. Returns the run ID immediately.
+    async fn workflow_run(&self, id: &str, input: &str) -> Result<String, String> {
+        let _ = (id, input);
+        Err("Workflow engine not available".to_string())
+    }
+
+    /// Get the status of a workflow run by run ID.
+    async fn workflow_status(&self, run_id: &str) -> Result<serde_json::Value, String> {
+        let _ = run_id;
+        Err("Workflow engine not available".to_string())
+    }
+
     /// Check if a tool requires approval based on current policy.
     fn requires_approval(&self, tool_name: &str) -> bool {
         let _ = tool_name;

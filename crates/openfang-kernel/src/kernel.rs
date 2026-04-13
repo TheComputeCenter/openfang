@@ -6318,6 +6318,109 @@ impl KernelHandle for OpenFangKernel {
         Ok(())
     }
 
+    async fn workflow_run(&self, id: &str, input: &str) -> Result<String, String> {
+        // Resolve workflow by UUID or name
+        let wf_id = if let Ok(uuid) = uuid::Uuid::parse_str(id) {
+            crate::workflow::WorkflowId(uuid)
+        } else {
+            let workflows = self.workflows.list_workflows().await;
+            workflows
+                .iter()
+                .find(|w| w.name.eq_ignore_ascii_case(id))
+                .map(|w| w.id)
+                .ok_or_else(|| format!("Workflow not found: {id}"))?
+        };
+
+        // Create the run immediately (returns run_id in Pending state)
+        let run_id = self
+            .workflows
+            .create_run(wf_id, input.to_string())
+            .await
+            .ok_or_else(|| format!("Workflow not found: {id}"))?;
+
+        // Spawn execution in background so the tool returns immediately.
+        // Upgrade the weak self-handle to get an owned Arc<OpenFangKernel>.
+        let kernel: Arc<OpenFangKernel> = self
+            .self_handle
+            .get()
+            .and_then(|w| w.upgrade())
+            .ok_or("Kernel not ready")?;
+        let run_id_copy = run_id;
+        tokio::spawn(async move {
+            let resolver = |agent_ref: &crate::workflow::StepAgent| -> Option<(
+                AgentId,
+                String,
+            )> {
+                match agent_ref {
+                    crate::workflow::StepAgent::ById { id } => {
+                        let agent_id: AgentId = id.parse().ok()?;
+                        let entry = kernel.registry.get(agent_id)?;
+                        Some((agent_id, entry.name.clone()))
+                    }
+                    crate::workflow::StepAgent::ByName { name } => {
+                        let entry = kernel.registry.find_by_name(name)?;
+                        Some((entry.id, entry.name.clone()))
+                    }
+                }
+            };
+            let send_message =
+                |agent_id: AgentId, message: String| {
+                    let k = kernel.clone();
+                    async move {
+                        k.send_message(agent_id, &message)
+                            .await
+                            .map(|r| (r.response, r.total_usage.input_tokens, r.total_usage.output_tokens))
+                            .map_err(|e| format!("{e}"))
+                    }
+                };
+
+            const MAX_WORKFLOW_SECS: u64 = 3600;
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(MAX_WORKFLOW_SECS),
+                kernel
+                    .workflows
+                    .execute_run(run_id_copy, resolver, send_message),
+            )
+            .await;
+            match result {
+                Ok(Ok(_)) => {
+                    tracing::info!(run_id = %run_id_copy, "Background workflow completed");
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(run_id = %run_id_copy, "Background workflow failed: {e}");
+                }
+                Err(_) => {
+                    tracing::warn!(run_id = %run_id_copy, "Background workflow timed out");
+                }
+            }
+        });
+
+        Ok(run_id.to_string())
+    }
+
+    async fn workflow_status(&self, run_id: &str) -> Result<serde_json::Value, String> {
+        let rid = crate::workflow::WorkflowRunId(
+            uuid::Uuid::parse_str(run_id).map_err(|e| format!("Invalid run ID: {e}"))?,
+        );
+        let run = self
+            .workflows
+            .get_run(rid)
+            .await
+            .ok_or_else(|| format!("Workflow run not found: {run_id}"))?;
+
+        Ok(serde_json::json!({
+            "run_id": run.id.to_string(),
+            "workflow_id": run.workflow_id.to_string(),
+            "workflow_name": run.workflow_name,
+            "state": run.state,
+            "steps_completed": run.step_results.len(),
+            "output": run.output,
+            "error": run.error,
+            "started_at": run.started_at.to_rfc3339(),
+            "completed_at": run.completed_at.map(|t| t.to_rfc3339()),
+        }))
+    }
+
     async fn hand_list(&self) -> Result<Vec<serde_json::Value>, String> {
         let defs = self.hand_registry.list_definitions();
         let instances = self.hand_registry.list_instances();

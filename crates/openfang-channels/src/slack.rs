@@ -9,6 +9,7 @@ use crate::types::{
 use async_trait::async_trait;
 use dashmap::DashMap;
 use futures::{SinkExt, Stream, StreamExt};
+use openfang_types::agent::AgentId;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -24,11 +25,17 @@ const SLACK_MSG_LIMIT: usize = 3000;
 
 /// Slack Socket Mode adapter.
 pub struct SlackAdapter {
+    /// Unique adapter name. Defaults to `"slack"` but can be overridden
+    /// for multi-bot setups (e.g. `"slack-researcher"`).
+    adapter_name: String,
     /// SECURITY: Tokens are zeroized on drop to prevent memory disclosure.
     app_token: Zeroizing<String>,
     bot_token: Zeroizing<String>,
     client: reqwest::Client,
     allowed_channels: Vec<String>,
+    /// Pinned target agent for incoming messages. When set, messages from
+    /// this adapter route directly to this agent, bypassing the router.
+    default_agent_id: Option<AgentId>,
     shutdown_tx: Arc<watch::Sender<bool>>,
     shutdown_rx: watch::Receiver<bool>,
     /// Bot's own user ID (populated after auth.test).
@@ -52,12 +59,39 @@ impl SlackAdapter {
         thread_ttl_hours: u64,
         unfurl_links: bool,
     ) -> Self {
+        Self::with_name_and_agent(
+            "slack".to_string(),
+            None,
+            app_token,
+            bot_token,
+            allowed_channels,
+            auto_thread_reply,
+            thread_ttl_hours,
+            unfurl_links,
+        )
+    }
+
+    /// Construct a Slack adapter with a custom name and pinned agent.
+    /// Used for multi-bot setups where each agent has its own Slack app.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_name_and_agent(
+        adapter_name: String,
+        default_agent_id: Option<AgentId>,
+        app_token: String,
+        bot_token: String,
+        allowed_channels: Vec<String>,
+        auto_thread_reply: bool,
+        thread_ttl_hours: u64,
+        unfurl_links: bool,
+    ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Self {
+            adapter_name,
             app_token: Zeroizing::new(app_token),
             bot_token: Zeroizing::new(bot_token),
             client: reqwest::Client::new(),
             allowed_channels,
+            default_agent_id,
             shutdown_tx: Arc::new(shutdown_tx),
             shutdown_rx,
             bot_user_id: Arc::new(RwLock::new(None)),
@@ -136,7 +170,7 @@ impl SlackAdapter {
 #[async_trait]
 impl ChannelAdapter for SlackAdapter {
     fn name(&self) -> &str {
-        "slack"
+        &self.adapter_name
     }
 
     fn channel_type(&self) -> ChannelType {
@@ -161,6 +195,7 @@ impl ChannelAdapter for SlackAdapter {
         let mut shutdown = self.shutdown_rx.clone();
         let active_threads = self.active_threads.clone();
         let auto_thread_reply = self.auto_thread_reply;
+        let default_agent_id = self.default_agent_id;
 
         // Spawn periodic cleanup of expired thread entries.
         {
@@ -290,7 +325,7 @@ impl ChannelAdapter for SlackAdapter {
 
                             // Extract the event
                             let event = &payload["payload"]["event"];
-                            if let Some(msg) = parse_slack_event(
+                            if let Some(mut msg) = parse_slack_event(
                                 event,
                                 &bot_user_id,
                                 &allowed_channels,
@@ -299,6 +334,11 @@ impl ChannelAdapter for SlackAdapter {
                             )
                             .await
                             {
+                                // Pin incoming messages to this adapter's
+                                // configured agent (for multi-bot setups).
+                                if default_agent_id.is_some() {
+                                    msg.target_agent = default_agent_id;
+                                }
                                 debug!(
                                     "Slack message from {}: {:?}",
                                     msg.sender.display_name, msg.content

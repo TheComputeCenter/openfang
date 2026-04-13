@@ -101,6 +101,62 @@ User says: "Every time I paste a meeting transcript, I want it summarized, then 
 - **A workflow with zero steps is rejected.** At least one step is required.
 - **Deletion is immediate.** `workflow_delete` removes both the in-memory definition and the persisted `~/.openfang/workflows/<id>.json` file. It does not stop in-flight runs of that workflow.
 
+## Running Workflows
+
+Once a workflow is registered, you can run it immediately or schedule it.
+
+### Immediate execution — `workflow_run`
+
+Call `workflow_run` with the workflow's UUID or name and an input string. The workflow runs in the background; you get a `run_id` back immediately.
+
+```
+workflow_run(workflow_id="test-pipeline", input="Meeting notes from standup...")
+→ {"run_id": "abc-123", "status": "started", "hint": "Use workflow_status..."}
+```
+
+### Checking progress — `workflow_status`
+
+Poll with the `run_id` to see the current state:
+
+```
+workflow_status(run_id="abc-123")
+→ {"state": "completed", "steps_completed": 3, "output": "...", "error": null}
+```
+
+States: `pending` → `running` → `completed` or `failed`.
+
+### Scheduling workflows — `cron_create`
+
+Use the `cron_create` tool with `CronAction::WorkflowRun` to schedule a workflow on a recurring basis. The cron system fires it automatically and can deliver the output to Slack, Telegram, email, or a webhook.
+
+```json
+{
+  "name": "daily-report",
+  "schedule": { "cron": { "expr": "0 9 * * 1-5", "tz": "America/New_York" } },
+  "action": {
+    "workflow_run": {
+      "workflow_id": "test-pipeline",
+      "input": "Generate today's report",
+      "timeout_secs": 600
+    }
+  },
+  "delivery": { "channel": { "channel": "slack", "to": "#reports" } }
+}
+```
+
+**Schedule types:**
+- `{"cron": {"expr": "0 9 * * 1-5"}}` — standard 5-field cron (Mon–Fri at 9am)
+- `{"every": {"every_secs": 3600}}` — every N seconds (60–86400)
+- `{"at": {"at": "2026-04-15T09:00:00Z"}}` — one-shot at a specific time
+
+**Delivery options:**
+- `{"none": {}}` — fire and forget
+- `{"channel": {"channel": "telegram", "to": "123456"}}` — send output to a channel
+- `{"last_channel": {}}` — deliver to wherever the agent last interacted
+- `{"webhook": {"url": "https://example.com/hook"}}` — POST output to a URL
+
+**workflow_id in cron_create accepts both UUID and name** — the scheduler resolves names at execution time, so renaming a workflow won't break scheduled jobs if you use the UUID.
+
 ## When to suggest a workflow vs. one-shot agent_send
 
-If the user describes a task that will be run **once**, do not register a workflow — just call `agent_send` directly or chain a couple of `agent_send` calls. Workflows are for **reusable, repeatable** pipelines the user wants to trigger later (via the UI, a cron job, or another agent).
+If the user describes a task that will be run **once**, do not register a workflow — just call `agent_send` directly or chain a couple of `agent_send` calls. Workflows are for **reusable, repeatable** pipelines the user wants to trigger later (via `workflow_run`, the UI, a cron job, or another agent).

@@ -8,6 +8,7 @@ use crate::types::{
 };
 use async_trait::async_trait;
 use futures::{SinkExt, Stream, StreamExt};
+use openfang_types::agent::AgentId;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +50,9 @@ fn build_heartbeat_payload(last_sequence: Option<u64>) -> serde_json::Value {
 
 /// Discord Gateway adapter using WebSocket.
 pub struct DiscordAdapter {
+    /// Unique adapter name. Defaults to `"discord"` but can be overridden
+    /// for multi-bot setups (e.g. `"discord-researcher"`).
+    adapter_name: String,
     /// SECURITY: Bot token is zeroized on drop to prevent memory disclosure.
     token: Zeroizing<String>,
     client: reqwest::Client,
@@ -56,6 +60,9 @@ pub struct DiscordAdapter {
     allowed_users: Vec<String>,
     ignore_bots: bool,
     intents: u64,
+    /// Pinned target agent for incoming messages. When set, all messages from
+    /// this adapter route directly to this agent, bypassing the router.
+    default_agent_id: Option<AgentId>,
     shutdown_tx: Arc<watch::Sender<bool>>,
     shutdown_rx: watch::Receiver<bool>,
     /// Bot's own user ID (populated after READY event).
@@ -74,14 +81,30 @@ impl DiscordAdapter {
         ignore_bots: bool,
         intents: u64,
     ) -> Self {
+        Self::with_name_and_agent("discord".to_string(), None, token, allowed_guilds, allowed_users, ignore_bots, intents)
+    }
+
+    /// Construct a Discord adapter with a custom name and pinned agent.
+    /// Used for multi-bot setups where each agent has its own Discord app.
+    pub fn with_name_and_agent(
+        adapter_name: String,
+        default_agent_id: Option<AgentId>,
+        token: String,
+        allowed_guilds: Vec<String>,
+        allowed_users: Vec<String>,
+        ignore_bots: bool,
+        intents: u64,
+    ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Self {
+            adapter_name,
             token: Zeroizing::new(token),
             client: reqwest::Client::new(),
             allowed_guilds,
             allowed_users,
             ignore_bots,
             intents,
+            default_agent_id,
             shutdown_tx: Arc::new(shutdown_tx),
             shutdown_rx,
             bot_user_id: Arc::new(RwLock::new(None)),
@@ -152,7 +175,7 @@ impl DiscordAdapter {
 #[async_trait]
 impl ChannelAdapter for DiscordAdapter {
     fn name(&self) -> &str {
-        "discord"
+        &self.adapter_name
     }
 
     fn channel_type(&self) -> ChannelType {
@@ -173,6 +196,7 @@ impl ChannelAdapter for DiscordAdapter {
         let allowed_guilds = self.allowed_guilds.clone();
         let allowed_users = self.allowed_users.clone();
         let ignore_bots = self.ignore_bots;
+        let default_agent_id = self.default_agent_id;
         let bot_user_id = self.bot_user_id.clone();
         let session_id_store = self.session_id.clone();
         let resume_url_store = self.resume_gateway_url.clone();
@@ -408,7 +432,7 @@ impl ChannelAdapter for DiscordAdapter {
                                 }
 
                                 "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-                                    if let Some(msg) = parse_discord_message(
+                                    if let Some(mut msg) = parse_discord_message(
                                         d,
                                         &bot_user_id,
                                         &allowed_guilds,
@@ -417,6 +441,11 @@ impl ChannelAdapter for DiscordAdapter {
                                     )
                                     .await
                                     {
+                                        // Pin incoming messages to this adapter's
+                                        // configured agent (for multi-bot setups).
+                                        if default_agent_id.is_some() {
+                                            msg.target_agent = default_agent_id;
+                                        }
                                         debug!(
                                             "Discord {event_name} from {}: {:?}",
                                             msg.sender.display_name, msg.content

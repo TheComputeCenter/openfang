@@ -898,6 +898,11 @@ fn write_stdout_safe(msg: &str) {
 }
 
 fn main() {
+    // Install the default rustls crypto provider before any TLS connection.
+    // Without this, tokio-tungstenite (used by Discord/Slack adapters) panics
+    // with "no process-level CryptoProvider available" on rustls 0.23+.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     // Load ~/.openfang/.env into process environment (system env takes priority).
     dotenv::load_dotenv();
 
