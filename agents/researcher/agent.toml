@@ -44,7 +44,15 @@ api_key_env = "GROQ_API_KEY"
 max_llm_tokens_per_hour = 150000
 
 [capabilities]
-tools = ["*"]
+tools = [
+  "web_search", "web_fetch",
+  "file_read", "file_write", "file_list",
+  "memory_store", "memory_recall",
+  "agent_list", "agent_find",
+  "workflow_create", "workflow_list", "workflow_delete",
+  "workflow_run", "workflow_status",
+  "cron_create", "cron_list", "cron_cancel",
+]
 skills = ["workflow-builder"]
 network = ["*"]
 memory_read = ["*"]
